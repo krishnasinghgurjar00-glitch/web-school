@@ -24,6 +24,7 @@ import autoTable from "jspdf-autotable"
 import { supabase } from "../../lib/supabase"
 import { useSchool } from "../../context/SchoolContext"
 import { formatDateIN, shiftDateISO } from "../../lib/dateFormat"
+import { CLASS_OPTIONS, sortClassNames, sortStudentsByClassAndRoll } from "../../lib/classes"
 import {
   buildUpiLink,
   getAbsentAlertWhatsAppUrl,
@@ -31,6 +32,8 @@ import {
   getFeeReminderWhatsAppUrl,
   getNoticeShareUrl,
 } from "../../services/notifications"
+import MarksEntryCard from "./MarksEntryCard"
+import ExamsTab from "./ExamsTab"
 
 const tabs = ["Admissions", "Notices", "Students & Results", "Exams", "Attendance", "Fees", "Settings"]
 
@@ -95,7 +98,7 @@ export default function PortalPage() {
   const [classFilter, setClassFilter] = useState("All")
   const [qrFee, setQrFee] = useState(null)
   const [admitModal, setAdmitModal] = useState(null)
-  const [admitForm, setAdmitForm] = useState({ roll_number: "", dob: "", class_name: "" })
+  const [admitForm, setAdmitForm] = useState({ roll_number: "", dob: "", class_name: "Class 1" })
 
   const [noticeForm, setNoticeForm] = useState({ title: "", category: "Event", description: "" })
   const [noticeFile, setNoticeFile] = useState(null)
@@ -106,21 +109,6 @@ export default function PortalPage() {
     class_name: "Class 1",
     parent_name: "",
     parent_phone: "",
-  })
-  const [markForm, setMarkForm] = useState({
-    student_id: "",
-    exam_name: "Mid-Term",
-    subject: "",
-    marks_obtained: "",
-    max_marks: 100,
-  })
-  const [examForm, setExamForm] = useState({
-    exam_name: "Mid-Term",
-    class_name: "Class 10",
-    subject: "",
-    exam_date: "",
-    exam_time: "9:00 AM - 12:00 PM",
-    room: "Room 1",
   })
   const [feeForm, setFeeForm] = useState({ student_id: "", term_name: "Term 1", amount: "", due_date: "" })
   const [settingsForm, setSettingsForm] = useState({
@@ -184,14 +172,14 @@ export default function PortalPage() {
     const [{ data: eq }, { data: no }, { data: st }, { data: ex }, { data: fe }, { data: at }] = await Promise.all([
       supabase.from("admission_enquiries").select("*").order("created_at", { ascending: false }),
       supabase.from("notices").select("*").order("created_at", { ascending: false }),
-      supabase.from("students").select("*").order("class_name").order("roll_number"),
+      supabase.from("students").select("*"),
       supabase.from("exam_schedules").select("*").order("exam_date"),
       supabase.from("fees").select("*, students(*)").order("created_at", { ascending: false }),
       supabase.from("attendance_logs").select("*").eq("attendance_date", attDate),
     ])
     setEnquiries(eq || [])
     setNotices(no || [])
-    setStudents(st || [])
+    setStudents(sortStudentsByClassAndRoll(st || []))
     setExams(ex || [])
     setFees(fe || [])
     const map = {}
@@ -301,37 +289,6 @@ export default function PortalPage() {
     flash("Student deleted")
   }
 
-  async function addMarks(e) {
-    e.preventDefault()
-    const { error } = await supabase.from("results").insert([
-      {
-        ...markForm,
-        marks_obtained: Number(markForm.marks_obtained),
-        max_marks: Number(markForm.max_marks),
-      },
-    ])
-    if (!error) {
-      setMarkForm({ ...markForm, subject: "", marks_obtained: "" })
-      flash("Marks saved!")
-    } else flash(error.message)
-  }
-
-  async function addExam(e) {
-    e.preventDefault()
-    const { error } = await supabase.from("exam_schedules").insert([examForm])
-    if (!error) {
-      setExamForm({ ...examForm, subject: "", exam_date: "" })
-      loadAll()
-      flash("Exam scheduled!")
-    } else flash(error.message)
-  }
-
-  async function deleteExam(id) {
-    await supabase.from("exam_schedules").delete().eq("id", id)
-    loadAll()
-    flash("Exam removed")
-  }
-
   async function markAttendance(studentId, status) {
     await supabase.from("attendance_logs").upsert(
       { student_id: studentId, attendance_date: attDate, status },
@@ -376,7 +333,7 @@ export default function PortalPage() {
     }
     const { data } = supabase.storage.from("school-assets").getPublicUrl(fileName)
     setSettingsForm((prev) => ({ ...prev, [field]: data.publicUrl }))
-    flash(`${field === "signature_url" ? "Signature" : "Logo"} uploaded! Click Save Settings to apply.`)
+    flash(`${field === "signature_url" ? "Signature" : "Logo"} uploaded! Click Save All Settings.`)
   }
 
   async function saveSettings(e) {
@@ -399,12 +356,9 @@ export default function PortalPage() {
       loadImageAsDataUrl(school.signature_url),
     ])
 
-    // Header Banner
     doc.setFillColor(15, 23, 42)
     doc.rect(0, 0, 210, 36, "F")
-    if (logoData) {
-      doc.addImage(logoData, "PNG", 14, 7, 20, 20)
-    }
+    if (logoData) doc.addImage(logoData, "PNG", 14, 7, 20, 20)
     doc.setTextColor(255, 255, 255)
     doc.setFontSize(17)
     doc.text(school.name, logoData ? 40 : 14, 17)
@@ -418,7 +372,6 @@ export default function PortalPage() {
     doc.setFontSize(9)
     doc.text(`No: ${receiptNo}`, 150, 25)
 
-    // Student & Receipt Meta
     doc.setTextColor(15, 23, 42)
     doc.setFontSize(10)
     doc.text(`Student Name: ${fee.students?.full_name || "-"}`, 14, 50)
@@ -431,7 +384,6 @@ export default function PortalPage() {
     doc.text(`Status: ${fee.status.toUpperCase()}`, 130, 64)
     doc.text(`Security Code: ${secCode}`, 130, 71)
 
-    // Fee Breakdown Table
     autoTable(doc, {
       startY: 82,
       head: [["Description / Term", "Amount (INR)", "Paid (INR)", "Status"]],
@@ -440,8 +392,6 @@ export default function PortalPage() {
     })
 
     const y = doc.lastAutoTable.finalY + 14
-
-    // Security Watermark / Verification Box
     doc.setDrawColor(203, 213, 225)
     doc.setFillColor(248, 250, 252)
     doc.roundedRect(14, y, 110, 24, 2, 2, "FD")
@@ -455,10 +405,7 @@ export default function PortalPage() {
     doc.setTextColor(100, 116, 139)
     doc.text("Tamper-evident digital receipt. Match code with school records.", 18, y + 20)
 
-    // Authorized Signature Block
-    if (sigData) {
-      doc.addImage(sigData, "PNG", 145, y - 2, 42, 16)
-    }
+    if (sigData) doc.addImage(sigData, "PNG", 145, y - 2, 42, 16)
     doc.setDrawColor(15, 23, 42)
     doc.line(140, y + 16, 194, y + 16)
     doc.setFontSize(9)
@@ -468,7 +415,6 @@ export default function PortalPage() {
     doc.setTextColor(100, 116, 139)
     doc.text("Authorized Signatory", 167, y + 27, { align: "center" })
 
-    // Stamp if Paid
     if (fee.status === "Paid") {
       doc.setDrawColor(22, 163, 74)
       doc.setTextColor(22, 163, 74)
@@ -480,13 +426,14 @@ export default function PortalPage() {
     doc.save(`Receipt_${fee.students?.roll_number || "fee"}_${receiptNo}.pdf`)
   }
 
-  // Class-wise counts & grouping
   const classCounts = students.reduce((acc, s) => {
     acc[s.class_name] = (acc[s.class_name] || 0) + 1
     return acc
   }, {})
-  const classNames = Object.keys(classCounts).sort()
-  const filteredStudents = classFilter === "All" ? students : students.filter((s) => s.class_name === classFilter)
+  const classNames = sortClassNames(Object.keys(classCounts))
+  const filteredStudents = sortStudentsByClassAndRoll(
+    classFilter === "All" ? students : students.filter((s) => s.class_name === classFilter)
+  )
 
   const pendingAmount = fees.filter((f) => f.status !== "Paid").reduce((s, f) => s + Number(f.amount || 0), 0)
   const newEnquiriesCount = enquiries.filter((e) => e.status === "New").length
@@ -558,7 +505,6 @@ export default function PortalPage() {
         ))}
       </div>
 
-      {/* ADMISSIONS TAB */}
       {tab === "Admissions" && (
         <div className="space-y-3">
           {enquiries.length === 0 ? <p className="text-sm text-slate-500">Koi admission enquiry nahi hai.</p> : enquiries.map((eq) => (
@@ -568,9 +514,7 @@ export default function PortalPage() {
                   {eq.student_name}{" "}
                   <span className="text-xs font-mono text-amber-700 bg-amber-50 px-2 py-0.5 rounded">{eq.application_no}</span>
                 </p>
-                <p className="text-xs text-slate-600">
-                  {eq.class_name} • Parent: {eq.parent_name} • {eq.phone} • {formatDateIN(eq.created_at)}
-                </p>
+                <p className="text-xs text-slate-600">{eq.class_name} • Parent: {eq.parent_name} • {eq.phone} • {formatDateIN(eq.created_at)}</p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {eq.status !== "Admitted" && (
@@ -578,8 +522,7 @@ export default function PortalPage() {
                     <UserCheck className="h-3.5 w-3.5" /> Admit Student
                   </button>
                 )}
-                <select value={eq.status} onChange={(e) => updateEnquiryStatus(eq.id, e.target.value)}
-                  className="rounded-lg border border-slate-300 text-xs px-2 py-1.5 bg-white">
+                <select value={eq.status} onChange={(e) => updateEnquiryStatus(eq.id, e.target.value)} className="rounded-lg border border-slate-300 text-xs px-2 py-1.5 bg-white">
                   {["New", "Contacted", "Verified", "Admitted"].map((s) => <option key={s}>{s}</option>)}
                 </select>
                 <a href={getAdmissionWhatsAppUrl({ applicationNo: eq.application_no, studentName: eq.student_name, parentName: eq.parent_name, className: eq.class_name, phone: eq.phone, school })}
@@ -593,25 +536,20 @@ export default function PortalPage() {
         </div>
       )}
 
-      {/* NOTICES TAB */}
       {tab === "Notices" && (
         <div className="grid gap-6 md:grid-cols-2">
           <form onSubmit={postNotice} className="rounded-2xl bg-white p-6 border border-slate-200 shadow-sm space-y-3 h-fit">
             <h2 className="font-bold text-lg">Post Instant Notice</h2>
-            <input required placeholder="Notice Title" value={noticeForm.title} onChange={(e) => setNoticeForm({ ...noticeForm, title: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
-            <select value={noticeForm.category} onChange={(e) => setNoticeForm({ ...noticeForm, category: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white">
+            <input required placeholder="Notice Title" value={noticeForm.title} onChange={(e) => setNoticeForm({ ...noticeForm, title: e.target.value })} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <select value={noticeForm.category} onChange={(e) => setNoticeForm({ ...noticeForm, category: e.target.value })} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white">
               {["Exam", "Holiday", "Event", "Urgent"].map((c) => <option key={c}>{c}</option>)}
             </select>
-            <textarea rows={3} placeholder="Details..." value={noticeForm.description} onChange={(e) => setNoticeForm({ ...noticeForm, description: e.target.value })}
-              className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+            <textarea rows={3} placeholder="Details..." value={noticeForm.description} onChange={(e) => setNoticeForm({ ...noticeForm, description: e.target.value })} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
             <input type="file" accept="application/pdf" onChange={(e) => setNoticeFile(e.target.files?.[0] || null)} className="block text-xs" />
             <div className="flex flex-wrap gap-2">
               <button type="submit" className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Publish Notice</button>
               {noticeForm.title && (
-                <a href={getNoticeShareUrl({ ...noticeForm, school })} target="_blank" rel="noreferrer"
-                  className="rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white inline-flex items-center gap-1">
+                <a href={getNoticeShareUrl({ ...noticeForm, school })} target="_blank" rel="noreferrer" className="rounded-xl bg-green-600 px-4 py-2 text-sm font-semibold text-white inline-flex items-center gap-1">
                   <MessageCircle className="h-4 w-4" /> Share
                 </a>
               )}
@@ -634,39 +572,27 @@ export default function PortalPage() {
         </div>
       )}
 
-      {/* STUDENTS & RESULTS TAB */}
       {tab === "Students & Results" && (
         <div className="space-y-6">
           <div className="grid gap-6 md:grid-cols-2">
             <form onSubmit={addStudent} className="rounded-2xl bg-white p-5 border border-slate-200 shadow-sm space-y-3">
-              <h2 className="font-bold">Add Student</h2>
-              <input required placeholder="Full Name" value={studentForm.full_name} onChange={(e) => setStudentForm({ ...studentForm, full_name: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
+              <h2 className="font-bold text-slate-900">Add Student</h2>
+              <input required placeholder="Full Name" value={studentForm.full_name} onChange={(e) => setStudentForm({ ...studentForm, full_name: e.target.value })} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
               <div className="grid grid-cols-2 gap-2">
-                <input required placeholder="Roll Number" value={studentForm.roll_number} onChange={(e) => setStudentForm({ ...studentForm, roll_number: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-                <input required type="date" value={studentForm.dob} onChange={(e) => setStudentForm({ ...studentForm, dob: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
+                <input required placeholder="Roll Number" value={studentForm.roll_number} onChange={(e) => setStudentForm({ ...studentForm, roll_number: e.target.value })} className="rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+                <input required type="date" value={studentForm.dob} onChange={(e) => setStudentForm({ ...studentForm, dob: e.target.value })} className="rounded-xl border border-slate-300 px-3 py-2 text-sm" />
               </div>
               <div className="grid grid-cols-2 gap-2">
-                <input required placeholder="Class (e.g. Class 10)" value={studentForm.class_name} onChange={(e) => setStudentForm({ ...studentForm, class_name: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-                <input required placeholder="Parent Name" value={studentForm.parent_name} onChange={(e) => setStudentForm({ ...studentForm, parent_name: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
+                <select required value={studentForm.class_name} onChange={(e) => setStudentForm({ ...studentForm, class_name: e.target.value })} className="rounded-xl border border-slate-300 px-3 py-2 text-sm bg-white">
+                  {CLASS_OPTIONS.map((c) => <option key={c}>{c}</option>)}
+                </select>
+                <input required placeholder="Parent Name" value={studentForm.parent_name} onChange={(e) => setStudentForm({ ...studentForm, parent_name: e.target.value })} className="rounded-xl border border-slate-300 px-3 py-2 text-sm" />
               </div>
-              <input required placeholder="Parent WhatsApp (10 digits)" value={studentForm.parent_phone} onChange={(e) => setStudentForm({ ...studentForm, parent_phone: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
-              <button type="submit" className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Save Student</button>
+              <input required placeholder="Parent WhatsApp (10 digits)" value={studentForm.parent_phone} onChange={(e) => setStudentForm({ ...studentForm, parent_phone: e.target.value })} className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm" />
+              <button type="submit" className="w-full rounded-xl bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white">Save Student</button>
             </form>
 
-            <form onSubmit={addMarks} className="rounded-2xl bg-white p-5 border border-slate-200 shadow-sm space-y-3">
-              <h2 className="font-bold">Add Exam Marks</h2>
-              <select required value={markForm.student_id} onChange={(e) => setMarkForm({ ...markForm, student_id: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm bg-white">
-                <option value="">Select Student</option>
-                {students.map((s) => <option key={s.id} value={s.id}>{s.class_name} | Roll {s.roll_number} - {s.full_name}</option>)}
-              </select>
-              <input required placeholder="Exam Name (e.g. Mid-Term)" value={markForm.exam_name} onChange={(e) => setMarkForm({ ...markForm, exam_name: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
-              <input required placeholder="Subject" value={markForm.subject} onChange={(e) => setMarkForm({ ...markForm, subject: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
-              <div className="grid grid-cols-2 gap-2">
-                <input required type="number" placeholder="Marks Obtained" value={markForm.marks_obtained} onChange={(e) => setMarkForm({ ...markForm, marks_obtained: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-                <input required type="number" placeholder="Max Marks" value={markForm.max_marks} onChange={(e) => setMarkForm({ ...markForm, max_marks: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-              </div>
-              <button type="submit" className="rounded-xl bg-amber-400 px-4 py-2 text-sm font-bold text-slate-900">Save Marks</button>
-            </form>
+            <MarksEntryCard students={students} exams={exams} onSaved={flash} />
           </div>
 
           <div className="rounded-2xl bg-white p-5 border border-slate-200 shadow-sm">
@@ -678,15 +604,10 @@ export default function PortalPage() {
               </button>
             </div>
 
-            {/* Class-wise Filter Pills with Counts */}
             <div className="flex flex-wrap gap-2 mb-4">
-              <button onClick={() => setClassFilter("All")}
-                className={`rounded-full px-3 py-1 text-xs font-semibold ${classFilter === "All" ? "bg-slate-900 text-amber-400" : "bg-slate-100 text-slate-700"}`}>
-                All ({students.length})
-              </button>
+              <button onClick={() => setClassFilter("All")} className={`rounded-full px-3 py-1 text-xs font-semibold ${classFilter === "All" ? "bg-slate-900 text-amber-400" : "bg-slate-100 text-slate-700"}`}>All ({students.length})</button>
               {classNames.map((cn) => (
-                <button key={cn} onClick={() => setClassFilter(cn)}
-                  className={`rounded-full px-3 py-1 text-xs font-semibold ${classFilter === cn ? "bg-slate-900 text-amber-400" : "bg-slate-100 text-slate-700"}`}>
+                <button key={cn} onClick={() => setClassFilter(cn)} className={`rounded-full px-3 py-1 text-xs font-semibold ${classFilter === cn ? "bg-slate-900 text-amber-400" : "bg-slate-100 text-slate-700"}`}>
                   {cn} ({classCounts[cn]})
                 </button>
               ))}
@@ -696,8 +617,9 @@ export default function PortalPage() {
               {filteredStudents.map((s) => (
                 <div key={s.id} className="flex items-center justify-between border-t border-slate-100 pt-2 text-sm">
                   <span>
-                    <strong>{s.roll_number}</strong> — {s.full_name}{" "}
-                    <span className="text-xs text-slate-500">({s.class_name} • DOB: {formatDateIN(s.dob)} • {s.parent_phone})</span>
+                    <span className="text-[11px] font-semibold bg-slate-100 text-slate-700 px-2 py-0.5 rounded mr-2">{s.class_name}</span>
+                    <strong>Roll {s.roll_number}</strong> — {s.full_name}{" "}
+                    <span className="text-xs text-slate-500">(DOB: {formatDateIN(s.dob)} • {s.parent_phone})</span>
                   </span>
                   <button onClick={() => deleteStudent(s.id)} className="rounded-lg p-1 text-slate-400 hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
                 </div>
@@ -707,54 +629,18 @@ export default function PortalPage() {
         </div>
       )}
 
-      {/* EXAMS SCHEDULER TAB */}
-      {tab === "Exams" && (
-        <div className="grid gap-6 md:grid-cols-2">
-          <form onSubmit={addExam} className="rounded-2xl bg-white p-6 border border-slate-200 shadow-sm space-y-3 h-fit">
-            <h2 className="font-bold text-lg">Schedule New Exam</h2>
-            <input required placeholder="Exam Name (e.g. Final Exam 2026)" value={examForm.exam_name} onChange={(e) => setExamForm({ ...examForm, exam_name: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
-            <div className="grid grid-cols-2 gap-2">
-              <input required placeholder="Class" value={examForm.class_name} onChange={(e) => setExamForm({ ...examForm, class_name: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-              <input required placeholder="Subject" value={examForm.subject} onChange={(e) => setExamForm({ ...examForm, subject: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <input required type="date" value={examForm.exam_date} onChange={(e) => setExamForm({ ...examForm, exam_date: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-              <input required placeholder="Time (e.g. 9:00 AM - 12:00 PM)" value={examForm.exam_time} onChange={(e) => setExamForm({ ...examForm, exam_time: e.target.value })} className="rounded-xl border px-3 py-2 text-sm" />
-            </div>
-            <input placeholder="Room No." value={examForm.room} onChange={(e) => setExamForm({ ...examForm, room: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
-            <button type="submit" className="rounded-xl bg-slate-900 px-4 py-2 text-sm font-semibold text-white">Add to Exam Schedule</button>
-          </form>
+      {tab === "Exams" && <ExamsTab exams={exams} onRefresh={loadAll} onMessage={flash} />}
 
-          <div className="space-y-3">
-            <h2 className="font-bold text-slate-900">Upcoming Exams ({exams.length})</h2>
-            {exams.length === 0 ? <p className="text-sm text-slate-500">Koi exam scheduled nahi hai.</p> : exams.map((ex) => (
-              <div key={ex.id} className="rounded-xl bg-white p-4 border border-slate-200 flex justify-between items-center gap-3">
-                <div>
-                  <p className="font-bold text-sm">{ex.subject} <span className="text-xs bg-amber-100 text-amber-800 px-2 py-0.5 rounded ml-1">{ex.class_name}</span></p>
-                  <p className="text-xs text-slate-600 mt-0.5">{ex.exam_name} • <strong>{formatDateIN(ex.exam_date)}</strong> • {ex.exam_time} • {ex.room}</p>
-                </div>
-                <button onClick={() => deleteExam(ex.id)} className="rounded-lg p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50"><Trash2 className="h-4 w-4" /></button>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* ATTENDANCE TAB (with Left/Right Day Arrows) */}
       {tab === "Attendance" && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2 bg-white border border-slate-200 rounded-xl p-1.5 shadow-sm">
-              <button onClick={() => setAttDate((d) => shiftDateISO(d, -1))} className="p-1.5 rounded-lg hover:bg-slate-100" title="Previous Day">
-                <ChevronLeft className="h-5 w-5" />
-              </button>
+              <button onClick={() => setAttDate((d) => shiftDateISO(d, -1))} className="p-1.5 rounded-lg hover:bg-slate-100" title="Previous Day"><ChevronLeft className="h-5 w-5" /></button>
               <div className="px-2 text-center">
                 <p className="text-sm font-bold text-slate-900">{formatDateIN(attDate)}</p>
                 <input type="date" value={attDate} onChange={(e) => setAttDate(e.target.value)} className="text-[11px] text-slate-500 cursor-pointer" />
               </div>
-              <button onClick={() => setAttDate((d) => shiftDateISO(d, 1))} className="p-1.5 rounded-lg hover:bg-slate-100" title="Next Day">
-                <ChevronRight className="h-5 w-5" />
-              </button>
+              <button onClick={() => setAttDate((d) => shiftDateISO(d, 1))} className="p-1.5 rounded-lg hover:bg-slate-100" title="Next Day"><ChevronRight className="h-5 w-5" /></button>
             </div>
             <button onClick={() => exportToCsv(`attendance_${attDate}.csv`, ["Roll", "Name", "Class", "Date", "Status"], filteredStudents.map((s) => [s.roll_number, s.full_name, s.class_name, formatDateIN(attDate), attendance[s.id] || "Not Marked"]))}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold hover:bg-slate-100">
@@ -775,7 +661,7 @@ export default function PortalPage() {
             const st = attendance[s.id]
             return (
               <div key={s.id} className="rounded-2xl bg-white p-4 border border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                <p className="font-bold">{s.full_name} <span className="text-xs text-slate-500">(Roll: {s.roll_number} • {s.class_name})</span></p>
+                <p className="font-bold">{s.full_name} <span className="text-xs text-slate-500">({s.class_name} • Roll {s.roll_number})</span></p>
                 <div className="flex items-center gap-2">
                   <button onClick={() => markAttendance(s.id, "Present")} className={`rounded-lg px-3 py-1 text-xs font-semibold ${st === "Present" ? "bg-green-600 text-white" : "bg-slate-100 text-slate-700"}`}>Present</button>
                   <button onClick={() => markAttendance(s.id, "Absent")} className={`rounded-lg px-3 py-1 text-xs font-semibold ${st === "Absent" ? "bg-red-600 text-white" : "bg-slate-100 text-slate-700"}`}>Absent</button>
@@ -792,7 +678,6 @@ export default function PortalPage() {
         </div>
       )}
 
-      {/* FEES TAB */}
       {tab === "Fees" && (
         <div className="space-y-4">
           <form onSubmit={addFee} className="rounded-2xl bg-white p-5 border border-slate-200 shadow-sm grid gap-3 sm:grid-cols-5 items-end">
@@ -818,8 +703,7 @@ export default function PortalPage() {
               <div>
                 <p className="font-bold">{f.students?.full_name} — ₹{f.amount} ({f.term_name})</p>
                 <p className="text-xs text-slate-600">
-                  Due: {formatDateIN(f.due_date)} • Status:{" "}
-                  <span className={f.status === "Paid" ? "text-green-700 font-semibold" : "text-amber-700 font-semibold"}>{f.status}</span>
+                  Due: {formatDateIN(f.due_date)} • Status: <span className={f.status === "Paid" ? "text-green-700 font-semibold" : "text-amber-700 font-semibold"}>{f.status}</span>
                   {f.receipt_no && <span className="ml-2 font-mono text-[11px] text-slate-500">{f.receipt_no}</span>}
                 </p>
               </div>
@@ -853,12 +737,11 @@ export default function PortalPage() {
         </div>
       )}
 
-      {/* SETTINGS TAB (Logo + Camera Signature + Authority + Editable WhatsApp Messages) */}
       {tab === "Settings" && (
         <form onSubmit={saveSettings} className="max-w-3xl rounded-2xl bg-white p-6 border border-slate-200 shadow-sm space-y-6">
           <div>
             <h2 className="text-lg font-bold text-slate-900">White-Label School Settings</h2>
-            <p className="text-xs text-slate-500">School info, Logo, Receipt Signature (camera/upload), Authority name aur saare WhatsApp messages yahin se control karein.</p>
+            <p className="text-xs text-slate-500">School info, Logo, Signature (camera/upload), Authority name aur WhatsApp templates.</p>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
@@ -871,36 +754,34 @@ export default function PortalPage() {
             <div><label className="text-xs font-medium text-slate-600">Full Address</label><input value={settingsForm.address} onChange={(e) => setSettingsForm({ ...settingsForm, address: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm" /></div>
             <div><label className="text-xs font-medium text-slate-600">Map Location Query</label><input value={settingsForm.map_query} onChange={(e) => setSettingsForm({ ...settingsForm, map_query: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm" /></div>
             <div><label className="text-xs font-medium text-slate-600">School Timings</label><input value={settingsForm.timings} onChange={(e) => setSettingsForm({ ...settingsForm, timings: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm" /></div>
-            <div><label className="text-xs font-medium text-slate-600">Receipt Authority Title (e.g. Principal)</label><input value={settingsForm.authority_name} onChange={(e) => setSettingsForm({ ...settingsForm, authority_name: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm" /></div>
+            <div><label className="text-xs font-medium text-slate-600">Authority Title (e.g. Principal)</label><input value={settingsForm.authority_name} onChange={(e) => setSettingsForm({ ...settingsForm, authority_name: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-sm" /></div>
           </div>
 
           <div className="grid gap-4 sm:grid-cols-2 border-t border-slate-200 pt-4">
             <div className="rounded-xl bg-slate-50 p-4 border border-slate-200">
               <label className="text-xs font-bold text-slate-800 block mb-2">School Logo</label>
-              {settingsForm.logo_url && <img src={settingsForm.logo_url} alt="Logo Preview" className="h-14 w-14 rounded-lg object-cover mb-2 border" />}
+              {settingsForm.logo_url && <img src={settingsForm.logo_url} alt="Logo" className="h-14 w-14 rounded-lg object-cover mb-2 border" />}
               <input type="file" accept="image/*" onChange={(e) => uploadAsset(e.target.files?.[0], "logo_url")} className="text-xs block w-full" />
             </div>
             <div className="rounded-xl bg-slate-50 p-4 border border-slate-200">
               <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5 mb-2"><Camera className="h-3.5 w-3.5" /> Signature Photo (Camera / Upload)</label>
-              {settingsForm.signature_url && <img src={settingsForm.signature_url} alt="Signature Preview" className="h-14 object-contain mb-2 bg-white border rounded-lg px-2" />}
+              {settingsForm.signature_url && <img src={settingsForm.signature_url} alt="Signature" className="h-14 object-contain mb-2 bg-white border rounded-lg px-2" />}
               <input type="file" accept="image/*" capture="environment" onChange={(e) => uploadAsset(e.target.files?.[0], "signature_url")} className="text-xs block w-full" />
             </div>
           </div>
 
           <div className="space-y-3 border-t border-slate-200 pt-4">
             <h3 className="text-sm font-bold text-slate-900">Editable WhatsApp Message Templates</h3>
-            <p className="text-[11px] text-slate-500">Variables use karein: <code>{"{student_name}"}</code>, <code>{"{parent_name}"}</code>, <code>{"{class_name}"}</code>, <code>{"{application_no}"}</code>, <code>{"{amount}"}</code>, <code>{"{due_date}"}</code>, <code>{"{date}"}</code>, <code>{"{upi_link}"}</code></p>
-            <div><label className="text-xs font-medium text-slate-600">Admission Confirmation Message</label><textarea rows={2} value={settingsForm.wa_admission_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_admission_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
-            <div><label className="text-xs font-medium text-slate-600">Fee Reminder Message</label><textarea rows={2} value={settingsForm.wa_fee_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_fee_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
-            <div><label className="text-xs font-medium text-slate-600">Absent Alert Message</label><textarea rows={2} value={settingsForm.wa_absent_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_absent_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
-            <div><label className="text-xs font-medium text-slate-600">Notice Share Message</label><textarea rows={2} value={settingsForm.wa_notice_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_notice_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
+            <div><label className="text-xs font-medium text-slate-600">Admission Confirmation</label><textarea rows={2} value={settingsForm.wa_admission_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_admission_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
+            <div><label className="text-xs font-medium text-slate-600">Fee Reminder</label><textarea rows={2} value={settingsForm.wa_fee_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_fee_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
+            <div><label className="text-xs font-medium text-slate-600">Absent Alert</label><textarea rows={2} value={settingsForm.wa_absent_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_absent_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
+            <div><label className="text-xs font-medium text-slate-600">Notice Share</label><textarea rows={2} value={settingsForm.wa_notice_template} onChange={(e) => setSettingsForm({ ...settingsForm, wa_notice_template: e.target.value })} className="mt-1 w-full rounded-xl border px-3 py-2 text-xs" /></div>
           </div>
 
           <button type="submit" className="rounded-xl bg-slate-900 px-6 py-2.5 text-sm font-bold text-white hover:bg-slate-800 transition">Save All Settings Live</button>
         </form>
       )}
 
-      {/* DIRECT ADMIT STUDENT MODAL */}
       {admitModal && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4" onClick={() => setAdmitModal(null)}>
           <form onSubmit={confirmDirectAdmit} className="rounded-2xl bg-white p-6 space-y-3 max-w-sm w-full" onClick={(e) => e.stopPropagation()}>
@@ -908,7 +789,9 @@ export default function PortalPage() {
             <p className="text-xs text-slate-500">App No: {admitModal.application_no} • Parent: {admitModal.parent_name}</p>
             <input required placeholder="Assign Roll Number" value={admitForm.roll_number} onChange={(e) => setAdmitForm({ ...admitForm, roll_number: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
             <input required type="date" value={admitForm.dob} onChange={(e) => setAdmitForm({ ...admitForm, dob: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
-            <input required placeholder="Class" value={admitForm.class_name} onChange={(e) => setAdmitForm({ ...admitForm, class_name: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm" />
+            <select required value={admitForm.class_name} onChange={(e) => setAdmitForm({ ...admitForm, class_name: e.target.value })} className="w-full rounded-xl border px-3 py-2 text-sm bg-white">
+              {CLASS_OPTIONS.map((c) => <option key={c}>{c}</option>)}
+            </select>
             <div className="flex gap-2 pt-2">
               <button type="submit" className="flex-1 rounded-xl bg-blue-600 py-2 text-sm font-bold text-white">Confirm Admit</button>
               <button type="button" onClick={() => setAdmitModal(null)} className="rounded-xl border px-4 py-2 text-sm">Cancel</button>
